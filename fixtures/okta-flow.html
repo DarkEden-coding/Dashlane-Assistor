@@ -1,0 +1,158 @@
+<!doctype html>
+<!--
+  Manual test page mimicking the Okta sign-in widget (identifier -> authenticator
+  select -> push). It is a single-page app: screens swap without navigation.
+  Serve over http (content scripts only run on http/https):
+    python3 -m http.server 8000 -d fixtures
+  then open http://localhost:8000/okta-flow.html
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Okta flow fixture</title>
+    <style>
+      body {
+        font: 14px system-ui, sans-serif;
+        display: grid;
+        place-items: center;
+        min-height: 90vh;
+      }
+      #okta-sign-in {
+        width: 360px;
+        padding: 24px;
+        border: 1px solid #ccc;
+        border-radius: 8px;
+      }
+      .button {
+        display: block;
+        width: 100%;
+        margin: 8px 0;
+        padding: 8px;
+        text-align: center;
+      }
+      .authenticator-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        border-bottom: 1px solid #eee;
+        padding: 8px 0;
+      }
+      #log {
+        font: 12px ui-monospace, monospace;
+        white-space: pre-line;
+        color: #555;
+      }
+    </style>
+  </head>
+  <body>
+    <div>
+      <div id="okta-sign-in"></div>
+      <div id="log"></div>
+    </div>
+
+    <script>
+      const widget = document.getElementById('okta-sign-in');
+      const log = (message) => (document.getElementById('log').textContent += `${new Date().toLocaleTimeString()} ${message}\n`);
+      // Okta generates ids like "input28" that change on each render.
+      let idCounter = 20;
+      const nextId = () => `input${idCounter++}`;
+
+      function render(html, onMount) {
+        widget.innerHTML = html;
+        onMount();
+      }
+
+      function identifyScreen() {
+        const userId = nextId();
+        const rememberId = nextId();
+        render(
+          `<form data-se="o-form">
+            <h2 data-se="o-form-head">Sign In</h2>
+            <label for="${userId}">Username</label>
+            <input type="text" id="${userId}" name="identifier" autocomplete="username" style="width:100%">
+            <p><input type="checkbox" id="${rememberId}" name="rememberMe"> <label for="${rememberId}">Keep me signed in</label></p>
+            <input class="button button-primary" type="submit" value="Next" data-type="save">
+            <a href="#" data-se="forgot-password">Forgot password?</a>
+            <button type="button" class="button" data-se="danger">Delete account</button>
+          </form>`,
+          () => {
+            widget.querySelector('form').addEventListener('submit', (event) => {
+              event.preventDefault();
+              const username = widget.querySelector('[name="identifier"]').value;
+              if (!username) return log('Next with empty username: error shown');
+              log(`Next as "${username}", keep signed in: ${widget.querySelector('[name="rememberMe"]').checked}`);
+              setTimeout(selectAuthenticatorScreen, 300);
+            });
+            widget.querySelector('[data-se="danger"]').addEventListener('click', () => log('DANGER: Delete account was clicked'));
+          },
+        );
+      }
+
+      function authenticatorRow(se, title, ariaLabel) {
+        return `<div class="authenticator-row" data-se="${se}">
+          <span class="authenticator-label">${title}</span>
+          <a href="#" class="button select-factor link-button" data-se="button" aria-label="${ariaLabel}">Select</a>
+        </div>`;
+      }
+
+      function selectAuthenticatorScreen() {
+        render(
+          `<h2 data-se="o-form-head">Verify it's you with a security method</h2>
+          <p>Select from the following options</p>
+          ${authenticatorRow('okta_verify-push', 'Get a push notification', 'Select to get a push notification to the Okta Verify app.')}
+          ${authenticatorRow('webauthn', 'Security Key or Biometric Authenticator', 'Select Security Key or Biometric Authenticator.')}
+          ${authenticatorRow('okta_email', 'Email', 'Select to get a verification email.')}
+          <a href="#" data-se="cancel">Back to sign in</a>`,
+          () => {
+            for (const link of widget.querySelectorAll('[data-se="button"]')) {
+              link.addEventListener('click', (event) => {
+                event.preventDefault();
+                const factor = link.closest('.authenticator-row').dataset.se;
+                log(`Selected ${factor}`);
+                setTimeout(factor === 'okta_verify-push' ? pushScreen : selectAuthenticatorScreen, 300);
+              });
+            }
+            widget.querySelector('[data-se="cancel"]').addEventListener('click', (event) => {
+              event.preventDefault();
+              log('Back to sign in');
+              identifyScreen();
+            });
+          },
+        );
+      }
+
+      function pushScreen() {
+        const autoPushId = nextId();
+        render(
+          `<h2 data-se="o-form-head">Get a push notification</h2>
+          <p><input type="checkbox" id="${autoPushId}" name="autoChallenge"> <label for="${autoPushId}">Send push automatically</label></p>
+          <a href="#" class="button button-primary" data-se="okta-verify-send-push">Send push</a>
+          <a href="#" data-se="switchAuthenticator">Verify with something else</a>`,
+          () => {
+            widget.querySelector('[data-se="okta-verify-send-push"]').addEventListener('click', (event) => {
+              event.preventDefault();
+              log(`Push sent (auto-push: ${widget.querySelector('[name="autoChallenge"]').checked})`);
+              const heading = widget.querySelector('h2');
+              heading.textContent = 'Push notification sent';
+              // Only finish if the user stayed on this screen.
+              setTimeout(() => widget.contains(heading) && doneScreen(), 1200);
+            });
+            widget.querySelector('[data-se="switchAuthenticator"]').addEventListener('click', (event) => {
+              event.preventDefault();
+              log('Verify with something else');
+              selectAuthenticatorScreen();
+            });
+          },
+        );
+      }
+
+      function doneScreen() {
+        render(`<h2>Welcome! You are now signed in.</h2><button type="button" class="button">Start over</button>`, () => {
+          widget.querySelector('button').addEventListener('click', identifyScreen);
+        });
+      }
+
+      identifyScreen();
+    </script>
+  </body>
+</html>

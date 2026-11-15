@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dashlane Assistor options</title>
+    <link rel="stylesheet" href="../ui/ui.css" />
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <header class="page-header">
+        <div class="logo">D</div>
+        <h1>Dashlane Assistor</h1>
+      </header>
+
+      <section class="card">
+        <h2>Settings</h2>
+        <label class="setting">
+          <span class="body">
+            <span class="name">Enabled</span>
+            <span class="sub">Learn and act on all sites except the blocklist.</span>
+          </span>
+          <input type="checkbox" id="enabled" class="switch" />
+        </label>
+        <label class="setting">
+          <span class="body">
+            <span class="name">Companion app</span>
+            <span class="sub">Let the Mac helper pick your account in Dashlane and confirm its passkey dialog.</span>
+          </span>
+          <input type="checkbox" id="helper" class="switch" />
+        </label>
+        <label class="setting">
+          <span class="body">
+            <span class="name">Threshold</span>
+            <span class="sub">Same action this many times in a row makes a step automatic.</span>
+          </span>
+          <input type="number" id="threshold" min="1" max="20" class="num" />
+        </label>
+        <label class="setting stacked">
+          <span class="body">
+            <span class="name">Blocklist</span>
+            <span class="sub">One hostname per line. Subdomains are included.</span>
+          </span>
+          <textarea id="blocklist" rows="4" placeholder="bank.example.com"></textarea>
+        </label>
+        <div class="actions">
+          <span id="saved" class="sub"></span>
+          <button id="save" class="btn primary">Save</button>
+        </div>
+      </section>
+
+      <section>
+        <div class="section-head">
+          <h2>Learned sites</h2>
+          <span id="totals" class="sub"></span>
+        </div>
+        <div id="sites"></div>
+      </section>
+
+      <section class="card">
+        <h2>Data</h2>
+        <div class="actions start">
+          <button id="export" class="btn">Export JSON</button>
+          <label class="btn">Import JSON<input type="file" id="import" accept="application/json,.json" hidden /></label>
+          <span class="spacer"></span>
+          <button id="clear-all" class="btn danger">Clear all learned data</button>
+        </div>
+        <p id="import-error" class="error"></p>
+      </section>
+    </main>
+
+    <script src="../shared/config.js"></script>
+    <script src="../shared/text.js"></script>
+    <script src="../shared/rules.js"></script>
+    <script src="../shared/learning.js"></script>
+    <script src="../shared/storage.js"></script>
+    <script src="../ui/ui.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>

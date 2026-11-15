@@ -1,0 +1,9 @@
+{
+  "name": "dashlane-assistor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chrome MV3 extension that learns repeated login steps and performs them alongside Dashlane.",
+  "scripts": {
+    "test": "node --test"
+  }
+}
