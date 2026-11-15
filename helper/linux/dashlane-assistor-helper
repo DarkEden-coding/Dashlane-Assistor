@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""Dashlane Assistor companion helper for Linux. See dahelper/main.py for the modes."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from dahelper.main import main  # noqa: E402
+
+sys.exit(main(sys.argv))
