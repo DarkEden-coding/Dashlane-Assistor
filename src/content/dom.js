@@ -148,12 +148,16 @@
     return '';
   }
 
-  /** Descriptors of visible clickables; each carries its element as `.element`. */
+  /**
+   * Descriptors of visible clickables; each carries its element as `.element`.
+   * Disabled ones are included and flagged: a "Continue" that only enables once the email is in
+   * still tells us this is a login screen, but it can't be clicked yet.
+   */
   function findClickables(doc) {
     return deepQueryAll(doc, CLICKABLE_SELECTOR)
-      .filter((element) => !isToggle(element) && !isDisabled(element) && isVisible(element))
+      .filter((element) => !isToggle(element) && isVisible(element))
       .slice(0, config.MAX_CLICKABLES)
-      .map((element) => Object.assign(describe(element), { element }))
+      .map((element) => Object.assign(describe(element), { element, disabled: isDisabled(element) }))
       .filter((descriptor) => descriptor.label || !descriptor.anchor.startsWith('role='));
   }
 
@@ -163,13 +167,14 @@
    */
   function takeSnapshot(doc) {
     const inputs = findLoginInputs(doc);
-    const clickables = findClickables(doc);
+    const all = findClickables(doc);
+    const clickables = all.filter((descriptor) => !descriptor.disabled);
     const fields = ['identifier', 'password', 'otp'].filter((kind) => inputs[kind].length > 0);
     const plain = {
       path: location.pathname,
       heading: findHeading(doc),
       fields,
-      labels: clickables.map((descriptor) => descriptor.label),
+      labels: all.map((descriptor) => descriptor.label),
     };
     return { plain, loginLike: rules.isLoginLike(plain), inputs, clickables };
   }
