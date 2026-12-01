@@ -24,8 +24,18 @@ BROWSERS=(
   "$CONFIG/chromium|chromium-browser.desktop"
 )
 
+AUTOSTART_DIR="$CONFIG/autostart"
+AUTOSTART_MARKER="X-Dashlane-Assistor-Flag=true"
+
 desktop_overrides() {
   for entry in "${BROWSERS[@]}"; do echo "$APPS_DIR/${entry#*|}"; done
+}
+
+# Autostart entries that start a supported browser (KDE and GNOME launch these at login,
+# bypassing the menu's .desktop file, so they need the flag too).
+browser_autostarts() {
+  [[ -d "$AUTOSTART_DIR" ]] || return 0
+  grep -lE '^Exec=[^ ]*(brave|chrome|chromium)' "$AUTOSTART_DIR"/*.desktop 2>/dev/null || true
 }
 
 if [[ "${1:-}" == "--uninstall" ]]; then
@@ -38,6 +48,12 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   while read -r file; do
     if [[ -f "$file" ]] && grep -q "X-Dashlane-Assistor=true" "$file"; then rm -f "$file"; fi
   done < <(desktop_overrides)
+  # Take the flag back out of autostart entries this script edited.
+  while read -r file; do
+    if grep -q "$AUTOSTART_MARKER" "$file"; then
+      sed -i -e "s# $A11Y_FLAG##" -e "/^$AUTOSTART_MARKER\$/d" "$file"
+    fi
+  done < <(browser_autostarts)
   echo "Uninstalled. Restart the browser to drop $A11Y_FLAG."
   exit 0
 fi
@@ -127,7 +143,7 @@ systemctl --user restart "$SERVICE"
 
 # Accessibility: the AT-SPI bus must report IsEnabled, and Chromium only builds its web
 # accessibility tree when started with $A11Y_FLAG. A .desktop override adds the flag to
-# every launch from the menu, taskbar or session restore.
+# launches from the menu and taskbar; autostart entries are patched below.
 if command -v gsettings >/dev/null && gsettings list-keys org.gnome.desktop.interface 2>/dev/null | grep -qx toolkit-accessibility; then
   gsettings set org.gnome.desktop.interface toolkit-accessibility true
 fi
@@ -153,12 +169,20 @@ for entry in "${BROWSERS[@]}"; do
 done
 command -v update-desktop-database >/dev/null && update-desktop-database "$APPS_DIR" 2>/dev/null || true
 
+# Autostart entries are edited in place: they carry your own arguments (e.g. --restore-last-session).
+while read -r file; do
+  grep -qE "^Exec=.*$A11Y_FLAG" "$file" && continue
+  sed -i -E "s#^(Exec=[^ ]+)#\1 $A11Y_FLAG#" "$file"
+  sed -i "0,/^\[Desktop Entry\]/s//[Desktop Entry]\n$AUTOSTART_MARKER/" "$file"
+  echo "Added $A11Y_FLAG to autostart entry $file"
+done < <(browser_autostarts)
+
 if ! [[ -w /dev/uinput ]]; then
   echo "Note: /dev/uinput is not writable, so on Wayland the helper can't click Dashlane's field icon."
   echo "      It will focus the field instead. Add yourself to the 'input' group to allow clicks."
 fi
 if pgrep -f -- '/(brave|chrome|chromium)( |$)' >/dev/null && ! pgrep -f -- "$A11Y_FLAG" >/dev/null; then
-  echo "Restart your browser from the app menu so it starts with $A11Y_FLAG."
+  echo "Quit your browser completely and start it again from the app menu so it runs with $A11Y_FLAG."
 fi
 
 echo "Done. Extension ID(s): $EXTENSION_IDS"

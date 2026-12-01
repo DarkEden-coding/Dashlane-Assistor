@@ -13,7 +13,8 @@ POLL_SECONDS = 0.1
 BUTTON_ROLES = (Role.PUSH_BUTTON, Role.TOGGLE_BUTTON)
 ICON_ROLES = (Role.PANEL, Role.SECTION, Role.GROUPING, Role.IMAGE, Role.UNKNOWN, Role.FILLER)
 ACCOUNT_ROLES = (Role.PUSH_BUTTON, Role.RADIO_BUTTON, Role.TABLE_CELL, Role.LIST_ITEM, Role.TABLE_ROW, Role.SECTION, Role.PANEL)
-DIALOG_BUTTON_PREFIXES = ("confirm", "cancel", "close")
+CONFIRM_PREFIXES = ("confirm", "continue")
+DIALOG_BUTTON_PREFIXES = CONFIRM_PREFIXES + ("cancel", "close")
 
 pointer = Pointer()
 
@@ -26,7 +27,10 @@ def trusted():
     """Accessibility is on and the browser exposes page content (Brave started with it enabled)."""
     if not accessibility_enabled():
         return False
-    return not browser.browser_apps() or browser.any_web_content()
+    if not browser.browser_apps() or browser.any_web_content():
+        return True
+    browser.request_web_content()
+    return browser.any_web_content()
 
 
 def host_of(url):
@@ -166,7 +170,7 @@ def passkey_dialog(app):
     """(document, confirm button) of a Dashlane "Log in with Dashlane" dialog in any window of app."""
     for window in browser.windows(app):
         for doc in dashlane_documents(window):
-            confirm = doc.find_all(lambda n: n.role in BUTTON_ROLES and n.name.lower().startswith("confirm"))
+            confirm = doc.find_all(lambda n: n.role in BUTTON_ROLES and n.name.lower().startswith(CONFIRM_PREFIXES))
             if len(confirm) == 1:
                 return doc, confirm[0]
     return None
@@ -194,7 +198,7 @@ def passkey_accounts(doc):
 
 
 def confirm_passkey(request):
-    """Wait for the passkey dialog, check it is for this site and offers the learned account, and press Confirm."""
+    """Wait for the passkey dialog, check it is for this site and offers the recorded account, and press Continue."""
     if not accessibility_enabled():
         return response(False, "not-trusted")
     found = browser.active_window()
@@ -215,7 +219,7 @@ def confirm_passkey(request):
     username = request.get("username")
     accounts = passkey_accounts(doc)
     if not username:
-        # Without a learned account, only confirm when the dialog offers a single account.
+        # Without a recorded account, only confirm when the dialog offers a single account.
         if len(accounts) > 1:
             return response(False, "account-not-listed")
     else:

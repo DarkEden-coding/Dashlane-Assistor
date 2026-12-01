@@ -39,9 +39,9 @@ enum AccountMatch {
 enum Dashlane {
     static let pollInterval: useconds_t = 100_000
 
-    /// The focused window and page web area of the frontmost browser, if it shows `origin`.
+    /// The front page window and its web area in the frontmost browser, if it shows `origin`.
     static func activePage(origin: String) -> (window: AXNode, page: AXNode)? {
-        guard let app = Browser.frontmostBrowser(), let window = Browser.focusedWindow(of: app),
+        guard let app = Browser.frontmostBrowser(), let window = Browser.pageWindow(of: app),
               let wanted = URL(string: origin)?.host else { return nil }
         let page = window.first { node in
             node.role == "AXWebArea" && !isDashlaneArea(node) && node.url?.host == wanted
@@ -104,16 +104,20 @@ enum Dashlane {
         }
         guard let field = findField(in: page, fieldId: request.fieldId) else { return Response(ok: false, result: "no-field") }
 
-        if let icon = fieldIcon(near: field, in: page), let frame = icon.frame {
-            let center = CGPoint(x: frame.midX, y: frame.midY)
-            // Only click if the browser really is what's on screen at that point.
-            guard Browser.pidAt(center) == page.pid else { return Response(ok: false, result: "icon-covered") }
-            Mouse.click(at: center)
+        let timeout = request.timeoutMs ?? 2000
+        // We are often asked as soon as the screen appears, before Dashlane has added its icon.
+        if let icon = waitFor(timeoutMs: timeout, { fieldIcon(near: field, in: page) }) {
+            // Press the icon through Accessibility; a real click is only the fallback.
+            if !icon.press(), let frame = icon.frame {
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                // Only click if the browser really is what's on screen at that point.
+                guard Browser.pidAt(center) == page.pid else { return Response(ok: false, result: "icon-covered") }
+                Mouse.click(at: center)
+            }
         } else {
             field.setFocused() // Dashlane often opens its dropdown on focus
         }
 
-        let timeout = request.timeoutMs ?? 2000
         guard let button = waitFor(timeoutMs: timeout, { accountButton(in: window, username: username) }) else {
             return Response(ok: false, result: dashlaneAreas(in: window).isEmpty ? "no-dropdown" : "account-not-listed")
         }
@@ -122,11 +126,18 @@ enum Dashlane {
 
     // MARK: Passkey dialog
 
-    /// A Dashlane area showing a "Confirm" button, i.e. the "Log in with Dashlane" passkey dialog.
+    /// Labels of the button that accepts Dashlane's "Log in with Dashlane" passkey prompt.
+    static let confirmLabels = ["confirm", "continue"]
+
+    static func isConfirmLabel(_ label: String) -> Bool {
+        confirmLabels.contains { label.lowercased().hasPrefix($0) }
+    }
+
+    /// A Dashlane area showing a Confirm/Continue button, i.e. the "Log in with Dashlane" passkey dialog.
     static func passkeyDialog(in app: NSRunningApplication) -> (area: AXNode, confirm: AXNode)? {
         for window in Browser.windows(of: app) {
             for area in dashlaneAreas(in: window) {
-                let confirm = area.findAll { $0.role == "AXButton" && $0.label.lowercased().hasPrefix("confirm") }
+                let confirm = area.findAll { $0.role == "AXButton" && isConfirmLabel($0.label) }
                 if confirm.count == 1 { return (area, confirm[0]) }
             }
         }
@@ -138,12 +149,13 @@ enum Dashlane {
         let roles: Set<String> = ["AXButton", "AXRadioButton", "AXCell", "AXRow", "AXGroup"]
         return area.findAll { node in
             roles.contains(node.role) && !node.label.isEmpty
-                && !["confirm", "cancel", "close"].contains(where: { node.label.lowercased().hasPrefix($0) })
+                && !isConfirmLabel(node.label)
+                && !["cancel", "close"].contains(where: { node.label.lowercased().hasPrefix($0) })
                 && node.children.contains { $0.role == "AXStaticText" }
         }.map { ($0, $0.children.first { $0.role == "AXStaticText" }?.label ?? $0.label) }
     }
 
-    /// Wait for the passkey dialog, check it offers the learned account, and press Confirm.
+    /// Wait for the passkey dialog, check it is for this site and offers the recorded account, and press Continue.
     static func confirmPasskey(_ request: Request) -> Response {
         guard AXIsProcessTrusted() else { return Response(ok: false, result: "not-trusted") }
         guard let app = Browser.frontmostBrowser() else { return Response(ok: false, result: "page-not-in-front") }
@@ -158,7 +170,7 @@ enum Dashlane {
            !domains.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
             return Response(ok: false, result: "dialog-for-other-site")
         }
-        // Without a learned account, only confirm when the dialog offers a single account.
+        // Without a recorded account, only confirm when the dialog offers a single account.
         if request.username == nil, passkeyAccounts(in: dialog.area).count > 1 {
             return Response(ok: false, result: "account-not-listed")
         }
@@ -176,9 +188,26 @@ enum Dashlane {
         return Response(ok: dialog.confirm.press(), result: "confirmed-passkey")
     }
 
+    /// What activePage() sees: frontmost app, focused window, and each window's web areas. For debugging.
+    static func describeFront() -> Response {
+        let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none"
+        guard let app = Browser.frontmostBrowser() else { return Response(ok: false, result: "frontmost: \(frontmost)") }
+        var lines = ["frontmost: \(frontmost)"]
+        let describe = { (window: AXNode) -> String in
+            let areas = window.findAll { $0.role == "AXWebArea" }
+                .map { "\($0.title) <\($0.url?.absoluteString.prefix(60) ?? "no url")>" }
+            return "\(window.role)/\(window.subrole) \"\(window.title)\" areas: \(areas)"
+        }
+        lines.append("focused: " + (Browser.focusedWindow(of: app).map(describe) ?? "none"))
+        lines.append("page window: " + (Browser.pageWindow(of: app).map(describe) ?? "none"))
+        lines += Browser.windows(of: app).map { "window: " + describe($0) }
+        return Response(ok: true, result: lines.joined(separator: "\n"))
+    }
+
     static func handle(_ request: Request) -> Response {
         switch request.action {
         case "ping": return Response(ok: true, result: "pong")
+        case "where": return describeFront()
         case "fill": return fill(request)
         case "confirmPasskey": return confirmPasskey(request)
         default: return Response(ok: false, result: "unknown-action")

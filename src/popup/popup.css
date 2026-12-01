@@ -29,29 +29,20 @@ body {
   white-space: nowrap;
 }
 
-.stats {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  padding: 0 14px 12px;
+.record {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
-.stat {
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 8px 10px;
+.record p {
+  flex: 1;
+  margin: 0;
 }
 
-.stat b {
-  display: block;
-  font-size: 18px;
-  font-variant-numeric: tabular-nums;
-}
-
-.stat span {
-  color: var(--muted);
-  font-size: 11px;
+.record.on {
+  border-color: var(--danger);
+  background: var(--danger-soft);
 }
 
 .card {

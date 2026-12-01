@@ -2,6 +2,7 @@
 //   agent                         long-running helper (LaunchAgent) that holds the Accessibility permission
 //   chrome-extension://<id>/      native-messaging host started by the browser; relays to the agent
 //   dump [depth]                  print the frontmost browser's accessibility tree (for debugging)
+//   where                         ask the agent what it sees in the frontmost browser (for debugging)
 //   send '<json>'                 send one request to the agent, e.g. '{"action":"ping"}'
 import AppKit
 import Foundation
@@ -59,14 +60,10 @@ if mode.hasPrefix("chrome-extension://") {
     let maxDepth = args.count > 2 ? Int(args[2]) ?? 60 : 60
     for window in Browser.frontWindows() { dumpTree(window, maxDepth: maxDepth) }
 } else if mode == "where" {
-    // What activePage() sees: frontmost app, focused window, and the web areas with their URLs.
-    print("frontmost:", NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none")
-    if let app = Browser.frontmostBrowser(), let window = Browser.focusedWindow(of: app) {
-        print("window:", window.title)
-        for area in window.findAll(where: { $0.role == "AXWebArea" }) {
-            print("  web area:", area.title, area.url?.absoluteString ?? "(no url)")
-        }
-    }
+    // Asked of the agent, which holds the Accessibility permission this process may lack.
+    let reply = HelperSocket.send(Data(#"{"action":"where"}"#.utf8))
+    let response = reply.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    print(response?["result"] as? String ?? "agent not running")
 } else if mode == "send", args.count > 2 {
     let reply = HelperSocket.send(Data(args[2].utf8))
     print(reply.map { String(decoding: $0, as: UTF8.self) } ?? "agent not running")

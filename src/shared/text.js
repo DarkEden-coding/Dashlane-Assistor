@@ -14,15 +14,11 @@
       .slice(0, maxLength);
   }
 
-  function containsEmail(value) {
-    return new RegExp(EMAIL_PATTERN.source).test(String(value ?? ''));
-  }
-
   function stripEmails(value) {
     return String(value ?? '').replace(EMAIL_PATTERN, '');
   }
 
-  const api = { normalizeLabel, containsEmail, stripEmails };
+  const api = { normalizeLabel, stripEmails };
 
   if (typeof module === 'object') module.exports = api;
   else (root.DA = root.DA || {}).text = api;

@@ -1,13 +1,13 @@
-// Popup: live view of the current page, site stats, learned account and steps.
+// Popup: record a login, live view of the current page, and the recorded account and steps.
 (function (root) {
   'use strict';
 
-  const { rules, learning, storage, ui } = root.DA;
+  const { config, rules, recording, storage, ui } = root.DA;
   const { h } = ui;
   const app = document.getElementById('app');
 
   const FIELD_NAMES = { identifier: 'Username', password: 'Password', otp: 'Code', remember: 'Remember me' };
-  const BUTTON_TAGS = { learned: 'auto', allowed: 'can learn', blocked: 'never' };
+  const BUTTON_TAGS = { recorded: 'recorded', blocked: 'never' };
 
   async function activeTab() {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -53,17 +53,20 @@
     );
   }
 
-  function statTiles(site, threshold) {
-    const steps = Object.values(site.steps);
-    const automated = steps.filter((step) => step.action.eligible && learning.isLearned(step.choice, threshold)).length;
-    const stats = site.stats || {};
-    const tile = (value, label) => h('div', { class: 'stat' }, h('b', {}, value), h('span', {}, label));
+  function recordCard(tab, current, onRecord, onStop) {
+    const now = Date.now();
+    const here = recording.isRecordingTab(current, tab.id, now);
+    const elsewhere = !here && Boolean(current) && now - current.startedAt < config.RECORDING_MAX_MS;
+    let text = 'Click Record, then log in as usual. Later visits replay the same clicks.';
+    if (here) text = 'Recording. Log in now, then press Stop.';
+    if (elsewhere) text = 'Recording in another tab.';
     return h(
-      'div',
-      { class: 'stats' },
-      tile(stats.auto || 0, 'Auto actions'),
-      tile(`${automated}/${steps.length}`, 'Steps automated'),
-      tile(stats.recorded || 0, 'Clicks recorded'),
+      'section',
+      { class: `card record${here ? ' on' : ''}` },
+      h('p', {}, text),
+      here || elsewhere
+        ? h('button', { class: 'btn danger', onclick: onStop }, 'Stop')
+        : h('button', { class: 'btn primary', onclick: onRecord }, 'Record'),
     );
   }
 
@@ -83,7 +86,7 @@
       { class: 'card' },
       h('h2', {}, 'This page'),
       h('div', { class: 'page-title' }, report.title),
-      h('div', { class: 'sub' }, report.isTop ? report.path : `${report.origin}${report.path}`, report.known ? '' : ' · new step'),
+      h('div', { class: 'sub' }, report.isTop ? report.path : `${report.origin}${report.path}`, report.known ? ' · recorded' : ''),
       fieldChips.length > 0 && h('div', { class: 'chips' }, fieldChips),
       buttonChips.length > 0 && h('div', { class: 'chips' }, buttonChips),
       report.activity &&
@@ -91,19 +94,20 @@
     );
   }
 
-  function accountCard(site, threshold, onChange) {
+  function accountCard(site, onChange) {
     const content = site.username
-      ? ui.usernameRow(site.username, threshold, () => onChange((s) => ({ ...s, username: null })))
-      : h('p', { class: 'empty' }, 'Not learned yet.');
+      ? ui.usernameRow(site.username, () => onChange((s) => ({ ...s, username: null })))
+      : h('p', { class: 'empty' }, 'None recorded.');
     return h('section', { class: 'card' }, h('h2', {}, 'Account'), content);
   }
 
-  function stepsCard(site, threshold, onChange) {
+  function stepsCard(site, onChange) {
     const entries = ui.sortedSteps(site);
+    const replayed = (site.stats && site.stats.auto) || 0;
     const content = entries.length
-      ? entries.map(([sig, step]) => ui.stepRow(step, threshold, () => onChange((s) => learning.forgetStep(s, sig))))
-      : h('p', { class: 'empty' }, 'None yet. Log in a few times to teach it.');
-    return h('section', { class: 'card' }, h('h2', {}, 'Learned steps'), content);
+      ? entries.map(([sig, step]) => ui.stepRow(step, () => onChange((s) => recording.forgetStep(s, sig))))
+      : h('p', { class: 'empty' }, 'Nothing recorded on this site.');
+    return h('section', { class: 'card' }, h('h2', {}, `Recorded steps${replayed ? ` · ${replayed} replayed` : ''}`), content);
   }
 
   async function helperStatus(settings) {
@@ -115,7 +119,12 @@
       return { label: 'Helper not installed', kind: 'off' };
     }
     if (reply.result === 'agent-not-running') return { label: 'Helper not running', kind: 'paused' };
-    if (!reply.trusted) return { label: 'Helper needs Accessibility', kind: 'paused' };
+    if (!reply.trusted) {
+      // macOS asks for the Accessibility permission; on Linux the browser must be started with the flag.
+      return /mac/i.test(navigator.platform)
+        ? { label: 'Helper needs Accessibility', kind: 'paused' }
+        : { label: 'Restart browser for accessibility', kind: 'paused', title: 'Quit the browser and start it from the app menu so it runs with --force-renderer-accessibility' };
+    }
     return { label: 'Helper connected', kind: 'active' };
   }
 
@@ -127,7 +136,7 @@
     return h(
       'div',
       { class: 'footer' },
-      h('span', { class: `status ${helper.kind}` }, helper.label),
+      h('span', { class: `status ${helper.kind}`, title: helper.title }, helper.label),
       h('a', { href: '#', onclick: openOptions }, 'Options'),
     );
   }
@@ -139,23 +148,30 @@
       return;
     }
     const { origin, hostname } = new URL(tab.url);
-    const [settings, site, report] = await Promise.all([storage.getSettings(), storage.getSite(origin), inspectTab(tab.id)]);
-    const threshold = learning.effectiveThreshold(site, settings);
+    const [settings, site, current, report] = await Promise.all([
+      storage.getSettings(),
+      storage.getSite(origin),
+      storage.getRecording(),
+      inspectTab(tab.id),
+    ]);
     const helper = await helperStatus(settings);
-    const onChange = async (change) => {
-      await storage.updateSite(origin, change);
-      await render();
-    };
+    const onChange = (change) => storage.updateSite(origin, change);
+    const onRecord = () => storage.startRecording(tab.id, Date.now());
+    const onStop = () => storage.stopRecording();
 
     app.replaceChildren(
       header(hostname, siteStatus(hostname, site, settings), site, onChange),
-      statTiles(site, threshold),
+      recordCard(tab, current, onRecord, onStop),
       pageCard(report),
-      accountCard(site, threshold, onChange),
-      stepsCard(site, threshold, onChange),
+      accountCard(site, onChange),
+      stepsCard(site, onChange),
       footer(helper),
     );
   }
 
+  // Storage changes (recorded steps, start/stop, forget) redraw the popup.
+  chrome.storage.onChanged.addListener((_changes, area) => {
+    if (area === 'local') render();
+  });
   render();
 })(globalThis);

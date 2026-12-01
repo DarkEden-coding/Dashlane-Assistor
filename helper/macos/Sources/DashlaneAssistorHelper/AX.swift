@@ -121,6 +121,14 @@ enum Browser {
         return window.map(AXNode.init)
     }
 
+    /// The focused browser window. When a permission prompt or other bubble has focus (its own
+    /// non-standard window), the frontmost standard window behind it, which is the page it belongs to.
+    static func pageWindow(of app: NSRunningApplication) -> AXNode? {
+        let isStandard = { (window: AXNode) in window.subrole == kAXStandardWindowSubrole }
+        if let focused = focusedWindow(of: app), isStandard(focused) { return focused }
+        return windows(of: app).first(where: isStandard)
+    }
+
     /// The pid owning whatever is on screen at `point` (global, top-left origin).
     static func pidAt(_ point: CGPoint) -> pid_t? {
         var element: AXUIElement?

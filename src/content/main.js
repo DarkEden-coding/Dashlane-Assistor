@@ -1,18 +1,20 @@
-// Content script entry point. Records what the user does on login screens and, once
-// a step is learned, performs the same action automatically.
+// Content script entry point. While the user records a login in this tab it stores what they
+// click on each login screen; afterwards it replays the recorded click on each screen.
 (function (root) {
   'use strict';
 
   if (!/^https?:$/.test(location.protocol)) return;
 
-  const { config, rules, actions, signature, learning, storage, dom } = root.DA;
+  const { config, rules, actions, signature, recording, storage, dom } = root.DA;
   const origin = location.origin;
   const siteKey = storage.siteKey(origin);
 
   // In-memory copies, kept fresh via storage.onChanged. Writes go straight from these
   // copies so a click that navigates away still gets recorded.
   let settings = storage.withSettingsDefaults();
-  let site = learning.emptySite();
+  let site = recording.emptySite();
+  let activeRecording = null; // the extension-wide recording session, if any
+  let tabId = null;
   let loaded = false;
 
   let handledSig = null; // screen already evaluated for automation
@@ -23,10 +25,11 @@
   let lastRecorded = null; // {sig, key, at} for click+submit de-duplication
   const typedInputs = new WeakSet(); // inputs the user typed into
   let activity = null; // {text, at}: latest thing automation did or is waiting on, for the popup
+  let passkeyPending = false; // a confirmPasskey request is in flight
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const isEnabledHere = () => settings.enabled && !rules.isBlocked(location.hostname, settings.blocklist);
-  const threshold = () => learning.effectiveThreshold(site, settings);
+  const isRecording = () => recording.isRecordingTab(activeRecording, tabId, Date.now());
 
   function setActivity(text) {
     activity = { text, at: Date.now() };
@@ -76,7 +79,7 @@
     'confirmed-passkey': 'Helper confirmed the Dashlane passkey dialog',
     'agent-not-running': 'Helper app is not running',
     'host-not-installed': 'Helper app is not installed',
-    'not-trusted': 'Helper needs Accessibility permission',
+    'not-trusted': 'Helper cannot read the browser through Accessibility',
     'page-not-in-front': 'Helper skipped: the browser window is not in front',
     'no-dropdown': 'Helper skipped: Dashlane did not open its list',
     'account-not-listed': 'Helper skipped: your account is not in Dashlane\'s list',
@@ -95,57 +98,74 @@
     }
   }
 
-  /** If Dashlane hasn't filled the password shortly after the step appears, have the helper pick the learned account. */
+  /** Have the helper open Dashlane's list on the password field and pick the recorded account right away. */
   async function fillPasswordWithHelper(input) {
-    const username = learning.learnedUsername(site, threshold());
+    const username = site.username;
     if (!input || !username || !settings.helper) return;
-    await sleep(config.HELPER_FILL_DELAY_MS);
-    if (!input.isConnected || input.value || typedInputs.has(input) || site.paused) return;
+    if (input.value || typedInputs.has(input) || site.paused) return;
     await askHelper({ action: 'fill', username, fieldId: input.id });
   }
 
-  /** After a passkey button is pressed, let the helper confirm Dashlane's dialog for the learned account. */
-  function confirmPasskeyAfter(descriptor) {
-    if (site.paused || !isEnabledHere() || !rules.isPasskeyAction(descriptor.label)) return;
-    askHelper({ action: 'confirmPasskey', username: learning.learnedUsername(site, threshold()) });
+  /**
+   * Let the helper press Continue in Dashlane's passkey prompt, so the login goes straight on to the
+   * system prompt (Touch ID). Off by default except on macOS, where that second prompt still needs the user.
+   */
+  async function confirmPasskey() {
+    if (!loaded || passkeyPending || !settings.autoConfirmPasskey || site.paused || !isEnabledHere()) return;
+    passkeyPending = true;
+    try {
+      await askHelper({ action: 'confirmPasskey', username: site.username });
+    } finally {
+      passkeyPending = false;
+    }
+  }
+
+  /** The page-world hook (webauthn.js) reports passkey requests, which is when Dashlane shows its prompt. */
+  function onPageMessage(event) {
+    if (event.source !== window || !event.data || event.data.source !== 'dashlane-assistor') return;
+    if (event.data.type === 'webauthn-get') confirmPasskey();
   }
 
   // ---- Recording user actions -------------------------------------------------
 
-  function recordUserAction(element) {
-    if (!loaded || performingAuto || !isEnabledHere()) return;
+  /** `fromSubmit`: a form submit, which follows the click that caused it (if any) on the same screen. */
+  function recordUserAction(element, { fromSubmit = false } = {}) {
+    if (!loaded || performingAuto || !isEnabledHere() || !isRecording()) return;
     const step = readStep();
     if (!step) return;
 
     const { snapshot } = step;
     const descriptor = element ? dom.describe(element) : actions.makeDescriptor({ role: 'submit', label: 'submit form' });
+    // Back-style and dangerous clicks are never replayed, so they don't overwrite the screen's recorded action.
+    if (!rules.isReplayable(descriptor.label)) return;
     const now = Date.now();
-    if (lastRecorded && lastRecorded.sig === step.sig && lastRecorded.key === descriptor.key && now - lastRecorded.at < config.DUPLICATE_RECORD_MS) {
-      return;
-    }
+    // A submit right after a click on this screen is that click's doing (often a script calling
+    // form.requestSubmit(), whose guessed default button is not what the user pressed).
+    const recentSameScreen = lastRecorded && lastRecorded.sig === step.sig && now - lastRecorded.at < config.DUPLICATE_RECORD_MS;
+    if (recentSameScreen && (fromSubmit || lastRecorded.key === descriptor.key)) return;
     lastRecorded = { sig: step.sig, key: descriptor.key, at: now };
 
-    const eligible = rules.isAutoClickable(descriptor, snapshot.plain.heading);
     const identifierValue = snapshot.inputs.identifier.map((input) => input.value.trim()).find(Boolean);
-    const username = eligible && identifierValue && identifierValue.length <= config.MAX_USERNAME_LENGTH ? identifierValue : null;
+    const username = identifierValue && identifierValue.length <= config.MAX_USERNAME_LENGTH ? identifierValue : null;
     const toggles = snapshot.inputs.remember.map((checkbox) => {
       const { key, label } = dom.describe(checkbox);
-      return { key, label, value: checkbox.checked ? 'on' : 'off' };
+      return { key, label, checked: checkbox.checked };
     });
 
     commit(
-      learning.applyUserAction(site, {
+      recording.recordAction(site, {
+        recordingId: activeRecording.id,
         sig: step.sig,
         description: step.description,
         title: step.title,
         path: step.path,
-        action: { ...descriptor, eligible },
-        isBack: rules.isBackAction(descriptor.label),
+        action: descriptor,
         toggles,
         username,
         now,
       }),
     );
+    setActivity(`Recorded "${descriptor.label || descriptor.anchor}"`);
   }
 
   function onClick(event) {
@@ -153,21 +173,17 @@
     const element = dom.clickableFromEvent(event);
     if (!element) return;
     recordUserAction(element);
-    if (loaded) confirmPasskeyAfter(dom.describe(element));
+    if (rules.isPasskeyAction(dom.describe(element).label)) confirmPasskey();
   }
 
   function onSubmit(event) {
     if (!event.isTrusted) return;
     const form = event.target;
-    recordUserAction(event.submitter || dom.defaultSubmitButton(form));
+    recordUserAction(event.submitter || dom.defaultSubmitButton(form), { fromSubmit: true });
   }
 
   function onInput(event) {
     if (event.isTrusted) typedInputs.add(event.composedPath()[0]);
-  }
-
-  function onBackNavigation() {
-    if (loaded && isEnabledHere()) commit(learning.applyBackNavigation(site, Date.now()));
   }
 
   // ---- Automation -------------------------------------------------------------
@@ -197,7 +213,7 @@
   }
 
   async function runAutomation() {
-    if (!loaded || !isEnabledHere() || site.paused) return;
+    if (!loaded || !isEnabledHere() || site.paused || isRecording()) return;
     const step = readStep();
     if (!step) {
       handledSig = null;
@@ -206,19 +222,18 @@
     if (step.sig === handledSig) return;
     handledSig = step.sig;
 
-    await fillLearnedUsername(step.snapshot.inputs.identifier[0]);
-    await fillPasswordWithHelper(step.snapshot.inputs.password[0]);
-    await autoClick(step.sig);
+    await Promise.all([fillRecordedUsername(step.snapshot.inputs.identifier[0]), fillPasswordWithHelper(step.snapshot.inputs.password[0])]);
+    await replayClick(step.sig);
   }
 
-  async function fillLearnedUsername(input) {
-    const username = learning.learnedUsername(site, threshold());
+  async function fillRecordedUsername(input) {
+    const username = site.username;
     if (!input || !username) return;
 
     await sleep(config.USERNAME_WAIT_MS); // give Dashlane the first chance
     if (!input.isConnected || typedInputs.has(input) || input.value === username) return;
     dom.setInputValue(input, username);
-    setActivity(`Typed learned username ${username}`);
+    setActivity(`Typed recorded username ${username}`);
     guardUsername(input, username);
   }
 
@@ -248,16 +263,16 @@
     return match ? match.element : null;
   }
 
-  function applyLearnedToggles(stepData, snapshot) {
-    for (const { key, checked } of learning.learnedToggles(stepData, threshold())) {
+  function applyRecordedToggles(stepData, snapshot) {
+    for (const { key, checked } of recording.recordedToggles(stepData)) {
       const checkbox = snapshot.inputs.remember.find((input) => dom.describe(input).key === key);
       if (checkbox && checkbox.checked !== checked) performAuto(() => checkbox.click());
     }
   }
 
-  async function autoClick(sig) {
+  async function replayClick(sig) {
     const stepData = site.steps[sig];
-    if (!learning.canAutoRun(stepData, threshold(), Date.now())) return;
+    if (!recording.canReplay(stepData, Date.now())) return;
 
     const label = stepData.action.label || stepData.action.anchor;
     setActivity(`Looking for "${label}"`);
@@ -271,15 +286,15 @@
     // Re-check everything against the live page right before clicking.
     const current = readStep();
     if (!current || current.sig !== sig || !target.isConnected) return;
-    if (site.paused || !isEnabledHere()) return;
-    if (!rules.isAutoClickable(dom.describe(target), current.snapshot.plain.heading)) return setActivity(`Skipped: "${label}" failed the safety check`);
-    if (!learning.canAutoRun(site.steps[sig], threshold(), Date.now())) return;
+    if (site.paused || !isEnabledHere() || isRecording()) return;
+    if (!rules.isReplayable(dom.describe(target).label)) return setActivity(`Skipped: "${label}" failed the safety check`);
+    if (!recording.canReplay(site.steps[sig], Date.now())) return;
 
-    applyLearnedToggles(stepData, current.snapshot);
-    commit(learning.applyAutoAction(site, sig, Date.now()));
+    applyRecordedToggles(stepData, current.snapshot);
+    commit(recording.applyAutoAction(site, sig, Date.now()));
     performAuto(() => target.click());
     setActivity(`Clicked "${label}"`);
-    confirmPasskeyAfter(stepData.action);
+    if (rules.isPasskeyAction(stepData.action.label)) confirmPasskey();
   }
 
   // ---- Popup inspection -------------------------------------------------------
@@ -288,11 +303,10 @@
     return { count: inputs.length, filled: inputs.filter((input) => input.value.trim() !== '').length };
   }
 
-  /** Classify a visible button for the popup. Only buttons the rules care about are listed. */
-  function buttonStatus(descriptor, heading, learnedMatch) {
-    if (descriptor === learnedMatch) return 'learned';
+  /** Classify a visible button for the popup: the recorded one, and ones that can never be replayed. */
+  function buttonStatus(descriptor, recordedMatch) {
+    if (descriptor === recordedMatch) return 'recorded';
     if (rules.isDangerous(descriptor.label)) return 'blocked';
-    if (rules.isAutoClickable(descriptor, heading)) return 'allowed';
     return null;
   }
 
@@ -302,9 +316,9 @@
     if (!step) return null;
     const { snapshot } = step;
     const stepData = site.steps[step.sig];
-    const learnedMatch = stepData ? actions.findMatch(stepData.action, snapshot.clickables) : null;
+    const recordedMatch = stepData ? actions.findMatch(stepData.action, snapshot.clickables) : null;
     const buttons = snapshot.clickables
-      .map((descriptor) => ({ label: descriptor.label, status: buttonStatus(descriptor, snapshot.plain.heading, learnedMatch) }))
+      .map((descriptor) => ({ label: descriptor.label, status: buttonStatus(descriptor, recordedMatch) }))
       .filter((button) => button.status && button.label)
       .slice(0, 12);
 
@@ -330,7 +344,7 @@
   document.addEventListener('click', onClick, true);
   document.addEventListener('submit', onSubmit, true);
   document.addEventListener('input', onInput, true);
-  window.addEventListener('popstate', onBackNavigation);
+  window.addEventListener('message', onPageMessage);
 
   // The popup asks every frame; only a frame showing a login screen answers.
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -344,17 +358,24 @@
     if (area !== 'local') return;
     if (changes[storage.SETTINGS_KEY]) settings = storage.withSettingsDefaults(changes[storage.SETTINGS_KEY].newValue);
     if (changes[siteKey]) site = storage.withSiteDefaults(changes[siteKey].newValue);
+    if (changes[storage.RECORDING_KEY]) {
+      activeRecording = changes[storage.RECORDING_KEY].newValue || null;
+      handledSig = null; // replay the current screen once recording stops
+      scheduleEvaluate();
+    }
   });
 
-  Promise.all([storage.getSettings(), storage.getSite(origin)]).then(([storedSettings, storedSite]) => {
+  const getTabId = () => chrome.runtime.sendMessage({ type: 'da:tab-id' }).catch(() => null);
+
+  Promise.all([storage.getSettings(), storage.getSite(origin), storage.getRecording(), getTabId()]).then(([storedSettings, storedSite, storedRecording, ownTabId]) => {
     settings = storedSettings;
     site = storedSite;
+    activeRecording = storedRecording;
+    tabId = ownTabId;
     loaded = true;
 
-    const navigation = performance.getEntriesByType('navigation')[0];
-    if (navigation && navigation.type === 'back_forward') onBackNavigation();
-
-    new MutationObserver(scheduleEvaluate).observe(document.documentElement, {
+    // `document`, not documentElement: at document_start the <html> element may not exist yet.
+    new MutationObserver(scheduleEvaluate).observe(document, {
       childList: true,
       subtree: true,
       attributes: true,

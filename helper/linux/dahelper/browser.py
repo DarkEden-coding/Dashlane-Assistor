@@ -35,3 +35,15 @@ def any_web_content():
             if window.first(lambda n: n.role == Role.DOCUMENT_WEB):
                 return True
     return False
+
+
+def request_web_content():
+    """Read every node's name, attributes and extents, the way an assistive tool would.
+
+    Best effort: a browser started without --force-renderer-accessibility has been seen to
+    switch on its web tree after such a pass. The flag is the reliable fix.
+    """
+    for app in browser_apps():
+        for window in windows(app):
+            for node, _ in window.walk(60):
+                node.name, node.attributes, node.bounds
