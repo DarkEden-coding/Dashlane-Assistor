@@ -1,5 +1,5 @@
 // Drives Dashlane's in-page UI through Accessibility: opens its account dropdown from a
-// login field, picks the learned account, and confirms its "Log in with Dashlane" passkey dialog.
+// login field, picks the recorded account, and confirms its "Log in with Dashlane" passkey dialog.
 import AppKit
 import Foundation
 
@@ -49,12 +49,22 @@ enum Dashlane {
         return page.map { (window, $0) }
     }
 
+    /// Dashlane's Chrome Web Store extension id; its in-page UI is a chrome-extension:// frame.
+    static let extensionId = "fdjamakpfbbddfjaooikfcpapjohcfmg"
+
     static func isDashlaneArea(_ node: AXNode) -> Bool {
-        node.role == "AXWebArea" && node.title.localizedCaseInsensitiveContains("dashlane")
+        guard node.role == "AXWebArea" else { return false }
+        if node.title.localizedCaseInsensitiveContains("dashlane") { return true }
+        guard let url = node.url else { return false }
+        return url.scheme == "chrome-extension" && url.host == extensionId
     }
 
+    /// Roles whose children can't hold a Dashlane frame; skipping them keeps tree walks short.
+    static let leafRoles: Set<String> = ["AXStaticText", "AXImage", "AXButton", "AXLink", "AXTextField", "AXTextArea",
+                                         "AXHeading", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXComboBox", "AXMenuButton"]
+
     static func dashlaneAreas(in root: AXNode) -> [AXNode] {
-        root.findAll(where: isDashlaneArea)
+        root.findAll(where: isDashlaneArea, descend: { !leafRoles.contains($0.role) })
     }
 
     /// The single account button in an open Dashlane dropdown matching `username`.
@@ -104,11 +114,14 @@ enum Dashlane {
         }
         guard let field = findField(in: page, fieldId: request.fieldId) else { return Response(ok: false, result: "no-field") }
 
-        if let icon = fieldIcon(near: field, in: page), let frame = icon.frame {
-            let center = CGPoint(x: frame.midX, y: frame.midY)
-            // Only click if the browser really is what's on screen at that point.
-            guard Browser.pidAt(center) == page.pid else { return Response(ok: false, result: "icon-covered") }
-            Mouse.click(at: center)
+        if let icon = fieldIcon(near: field, in: page) {
+            // Press the icon through Accessibility; a real click is only the fallback.
+            if !icon.press(), let frame = icon.frame {
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                // Only click if the browser really is what's on screen at that point.
+                guard Browser.pidAt(center) == page.pid else { return Response(ok: false, result: "icon-covered") }
+                Mouse.click(at: center)
+            }
         } else {
             field.setFocused() // Dashlane often opens its dropdown on focus
         }
@@ -122,12 +135,33 @@ enum Dashlane {
 
     // MARK: Passkey dialog
 
-    /// A Dashlane area showing a "Confirm" button, i.e. the "Log in with Dashlane" passkey dialog.
-    static func passkeyDialog(in app: NSRunningApplication) -> (area: AXNode, confirm: AXNode)? {
-        for window in Browser.windows(of: app) {
+    /// Labels of the button that accepts Dashlane's "Log in with Dashlane" passkey prompt.
+    static let confirmLabels = ["confirm", "continue"]
+
+    static func isConfirmLabel(_ label: String) -> Bool {
+        confirmLabels.contains { label.lowercased().hasPrefix($0) }
+    }
+
+    /// A button's own label, or the text inside it when it has none.
+    static func buttonText(_ button: AXNode) -> String {
+        let label = button.label
+        if !label.isEmpty { return label }
+        return button.findAll(limit: 20) { $0.role == "AXStaticText" }.map(\.label).joined(separator: " ")
+    }
+
+    /// The Confirm/Continue button of a Dashlane area, preferring an exact "Continue"/"Confirm" label.
+    static func confirmButton(in area: AXNode) -> AXNode? {
+        let candidates = area.findAll { $0.role == "AXButton" && isConfirmLabel(buttonText($0)) }
+        if candidates.count == 1 { return candidates[0] }
+        let exact = candidates.filter { confirmLabels.contains(buttonText($0).lowercased().trimmingCharacters(in: .whitespaces)) }
+        return exact.count == 1 ? exact[0] : nil
+    }
+
+    /// A Dashlane area showing a Confirm/Continue button, i.e. the "Log in with Dashlane" passkey dialog.
+    static func passkeyDialog(in windows: [AXNode]) -> (area: AXNode, confirm: AXNode)? {
+        for window in windows {
             for area in dashlaneAreas(in: window) {
-                let confirm = area.findAll { $0.role == "AXButton" && $0.label.lowercased().hasPrefix("confirm") }
-                if confirm.count == 1 { return (area, confirm[0]) }
+                if let confirm = confirmButton(in: area) { return (area, confirm) }
             }
         }
         return nil
@@ -138,42 +172,37 @@ enum Dashlane {
         let roles: Set<String> = ["AXButton", "AXRadioButton", "AXCell", "AXRow", "AXGroup"]
         return area.findAll { node in
             roles.contains(node.role) && !node.label.isEmpty
-                && !["confirm", "cancel", "close"].contains(where: { node.label.lowercased().hasPrefix($0) })
+                && !isConfirmLabel(node.label)
+                && !["cancel", "close"].contains(where: { node.label.lowercased().hasPrefix($0) })
                 && node.children.contains { $0.role == "AXStaticText" }
         }.map { ($0, $0.children.first { $0.role == "AXStaticText" }?.label ?? $0.label) }
     }
 
-    /// Wait for the passkey dialog, check it offers the learned account, and press Confirm.
-    static func confirmPasskey(_ request: Request) -> Response {
-        guard AXIsProcessTrusted() else { return Response(ok: false, result: "not-trusted") }
-        guard let app = Browser.frontmostBrowser() else { return Response(ok: false, result: "page-not-in-front") }
-        let timeout = request.timeoutMs ?? 6000
-        guard let dialog = waitFor(timeoutMs: timeout, { passkeyDialog(in: app) }) else {
-            return Response(ok: false, result: "no-dialog")
-        }
-
-        let text = dialog.area.findAll { $0.role == "AXStaticText" }.map(\.label).filter { !$0.isEmpty }
-        let domains = text.map { $0.lowercased() }.filter { $0.contains(".") && !$0.contains(" ") }
-        if let origin = request.origin, let host = URL(string: origin)?.host,
-           !domains.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
-            return Response(ok: false, result: "dialog-for-other-site")
-        }
-        // Without a learned account, only confirm when the dialog offers a single account.
-        if request.username == nil, passkeyAccounts(in: dialog.area).count > 1 {
-            return Response(ok: false, result: "account-not-listed")
-        }
-        if let username = request.username {
-            let accounts = passkeyAccounts(in: dialog.area)
-            let matching = accounts.filter { account in text.contains { AccountMatch.matches($0, username) } && AccountMatch.matches(account.login, username) }
-            if accounts.count > 1 {
-                guard matching.count == 1 else { return Response(ok: false, result: "account-not-listed") }
+    /// Press Continue in `dialog`. Whatever the site or account: if the recorded username is one of
+    /// several listed accounts it is selected first, otherwise Dashlane's own default is kept.
+    static func confirm(_ dialog: (area: AXNode, confirm: AXNode), username: String?) -> Bool {
+        if let username {
+            let matching = passkeyAccounts(in: dialog.area).filter { AccountMatch.matches($0.login, username) }
+            if matching.count == 1, passkeyAccounts(in: dialog.area).count > 1 {
                 matching[0].node.press()
                 usleep(200_000)
-            } else if !text.contains(where: { AccountMatch.matches($0, username) }) {
-                return Response(ok: false, result: "account-not-listed")
             }
         }
-        return Response(ok: dialog.confirm.press(), result: "confirmed-passkey")
+        return dialog.confirm.press()
+    }
+
+    /// Wait for the passkey dialog in the frontmost browser and press Continue. The background
+    /// watcher may get there first; that counts as confirmed too.
+    static func confirmPasskey(_ request: Request) -> Response {
+        guard AXIsProcessTrusted() else { return Response(ok: false, result: "not-trusted") }
+        let started = Date()
+        PasskeyWatcher.arm()
+        let timeout = request.timeoutMs ?? 8000
+        let confirmed = waitFor(timeoutMs: timeout) { () -> Bool? in
+            if PasskeyWatcher.lastConfirmed > started { return true }
+            return PasskeyWatcher.confirmIfShown(username: request.username, scope: .allWindows) ? true : nil
+        }
+        return confirmed == nil ? Response(ok: false, result: "no-dialog") : Response(ok: true, result: "confirmed-passkey")
     }
 
     static func handle(_ request: Request) -> Response {
@@ -181,6 +210,9 @@ enum Dashlane {
         case "ping": return Response(ok: true, result: "pong")
         case "fill": return fill(request)
         case "confirmPasskey": return confirmPasskey(request)
+        case "watchPasskey":
+            PasskeyWatcher.arm()
+            return Response(ok: true, result: "watching")
         default: return Response(ok: false, result: "unknown-action")
         }
     }

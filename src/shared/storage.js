@@ -1,18 +1,22 @@
-// chrome.storage.local access. Keys: "settings" and one "site:<origin>" per site.
+// chrome.storage.local access. Keys: "settings", "recording" and one "site:<origin>" per site.
 (function (root) {
   'use strict';
 
   const load = (name) => (typeof module === 'object' ? require(`./${name}.js`) : root.DA[name]);
-  const config = load('config');
-  const learning = load('learning');
+  const recording = load('recording');
 
   const SETTINGS_KEY = 'settings';
+  const RECORDING_KEY = 'recording';
   const SITE_PREFIX = 'site:';
-  const DEFAULT_SETTINGS = Object.freeze({ enabled: true, helper: true, threshold: config.DEFAULT_THRESHOLD, blocklist: [] });
+
+  // Storage is per browser profile on each machine, so this is a per-device default: on a Mac the
+  // Dashlane prompt is followed by Touch ID, elsewhere confirming it would finish the login unattended.
+  const isMac = typeof navigator === 'object' && /mac/i.test(navigator.platform || '');
+  const DEFAULT_SETTINGS = Object.freeze({ enabled: true, helper: true, autoConfirmPasskey: isMac, blocklist: [] });
 
   const siteKey = (origin) => SITE_PREFIX + origin;
   const withSettingsDefaults = (value) => ({ ...DEFAULT_SETTINGS, ...(value || {}) });
-  const withSiteDefaults = (value) => ({ ...learning.emptySite(), ...(value || {}) });
+  const withSiteDefaults = (value) => recording.upgradeSite(value);
 
   async function getSettings() {
     const stored = await chrome.storage.local.get(SETTINGS_KEY);
@@ -21,6 +25,19 @@
 
   async function saveSettings(settings) {
     await chrome.storage.local.set({ [SETTINGS_KEY]: settings });
+  }
+
+  async function getRecording() {
+    const stored = await chrome.storage.local.get(RECORDING_KEY);
+    return stored[RECORDING_KEY] || null;
+  }
+
+  function startRecording(tabId, now) {
+    return chrome.storage.local.set({ [RECORDING_KEY]: { id: `${now}-${tabId}`, tabId, startedAt: now } });
+  }
+
+  function stopRecording() {
+    return chrome.storage.local.remove(RECORDING_KEY);
   }
 
   async function getSite(origin) {
@@ -65,7 +82,7 @@
   function validateImport(data) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Expected a JSON object.');
     for (const [key, value] of Object.entries(data)) {
-      if (key !== SETTINGS_KEY && !key.startsWith(SITE_PREFIX)) throw new Error(`Unexpected key "${key}".`);
+      if (key !== SETTINGS_KEY && key !== RECORDING_KEY && !key.startsWith(SITE_PREFIX)) throw new Error(`Unexpected key "${key}".`);
       if (!value || typeof value !== 'object') throw new Error(`Invalid value for "${key}".`);
     }
   }
@@ -78,12 +95,16 @@
 
   const api = {
     SETTINGS_KEY,
+    RECORDING_KEY,
     DEFAULT_SETTINGS,
     siteKey,
     withSettingsDefaults,
     withSiteDefaults,
     getSettings,
     saveSettings,
+    getRecording,
+    startRecording,
+    stopRecording,
     getSite,
     saveSite,
     updateSite,

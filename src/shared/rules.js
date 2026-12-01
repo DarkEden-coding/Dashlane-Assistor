@@ -7,7 +7,7 @@
   const load = (name) => (typeof module === 'object' ? require(`./${name}.js`) : root.DA[name]);
   const text = load('text');
 
-  // Buttons/links that look like a login step. Only these can be auto-clicked.
+  // Buttons/links that look like a login step. Used to tell login screens apart from other pages.
   const AUTH_ACTION_PATTERNS = [
     /^(next|continue|proceed|submit|ok|done)\b/,
     /\b(sign|log) ?in\b/,
@@ -29,7 +29,7 @@
     /^(use|choose) (this|your|my) (account|passkey)\b/,
   ];
 
-  // Never auto-click anything matching these, even if it also matches an auth pattern.
+  // Never replay anything matching these, even if it was recorded.
   const DANGER_PATTERNS = [
     /\b(pay|payment|purchase|buy|checkout|check out|order|donate|subscribe|unsubscribe|upgrade|renew|billing)\b/,
     /\b(delete|remove|erase|destroy|deactivate|disable|revoke|terminate|close (my )?account)\b/,
@@ -43,8 +43,8 @@
     /\b(accept|agree|consent)\b/,
   ];
 
-  // "Go back / pick something else" actions. Never auto-clicked; clicking one right after
-  // an auto action demotes that auto action.
+  // "Go back / pick something else" actions. Never recorded or replayed, so a replayed
+  // flow can't loop back on itself.
   const BACK_ACTION_PATTERNS = [
     /^(back|go back|previous)\b/,
     /\bback to\b/,
@@ -57,7 +57,7 @@
     /\bchange (account|user|email|username)\b/,
   ];
 
-  // "Keep me signed in"-style checkboxes whose state we learn per step.
+  // "Keep me signed in"-style checkboxes whose state is recorded per step.
   const REMEMBER_PATTERNS = [
     /\b(keep me|stay|remain) (signed|logged) in\b/,
     /\bremember (me|my|this device|this browser|username)\b/,
@@ -67,8 +67,6 @@
     /\b(remember|keep)[_-]?me\b/,
   ];
 
-  // Headings of account-chooser screens (Google/Microsoft style tiles).
-  const ACCOUNT_CHOOSER_HEADING = /\b(choose|pick|select) an account\b|\bwhich account\b|\bcontinue as\b/;
   // Heading context that makes a bare "Yes" button an auth step (e.g. Microsoft "Stay signed in?").
   const STAY_SIGNED_IN_HEADING = /\b(stay|keep me) signed in\b|\bremember\b/;
   // Headings that mark a page as login-like even without inputs.
@@ -101,17 +99,9 @@
     return normalized === 'yes' && STAY_SIGNED_IN_HEADING.test(text.normalizeLabel(heading));
   }
 
-  /** Account tiles: elements tagged with an account identifier, or showing an email on a chooser screen. */
-  function isAccountTile(descriptor, heading = '') {
-    if (descriptor.identifier) return true;
-    return text.containsEmail(descriptor.label) && ACCOUNT_CHOOSER_HEADING.test(text.normalizeLabel(heading));
-  }
-
-  /** The single gate for automatic clicks. */
-  function isAutoClickable(descriptor, heading = '') {
-    const label = descriptor.label || '';
-    if (isDangerous(label) || isBackAction(label)) return false;
-    return isAuthAction(label, heading) || isAccountTile(descriptor, heading);
+  /** The single gate for recording and replaying a click. */
+  function isReplayable(label) {
+    return !isDangerous(label) && !isBackAction(label);
   }
 
   /**
@@ -134,7 +124,7 @@
   }
 
   /**
-   * Decide whether a page state is a login step worth learning.
+   * Decide whether a page state is a login step worth recording.
    * @param {{fields: string[], heading: string, labels: string[]}} snapshot
    */
   function isLoginLike({ fields, heading, labels }) {
@@ -167,8 +157,7 @@
     isBackAction,
     isRememberLabel,
     isAuthAction,
-    isAccountTile,
-    isAutoClickable,
+    isReplayable,
     classifyField,
     isLoginLike,
     isPasskeyAction,

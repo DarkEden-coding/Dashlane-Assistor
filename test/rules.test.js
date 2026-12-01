@@ -2,30 +2,21 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const rules = require('../src/shared/rules.js');
 
-const button = (label, extra = {}) => ({ label: label.toLowerCase(), ...extra });
-
-test('auth-step buttons are auto-clickable', () => {
+test('login actions can be recorded and replayed', () => {
   for (const label of [
     'Next',
-    'Continue',
     'Sign in',
-    'Log In',
-    'Verify',
-    'Submit',
     'Send push',
-    'Select to get a push notification to the Okta Verify app.',
     'Sign in with a passkey',
-    'Use passkey',
-    'Security key or biometric authenticator',
-    'Sign in with Okta FastPass',
-    'Open Okta Verify',
+    'Yes',
+    'Jane Doe jane@corp.com',
     'Keep me signed in',
   ]) {
-    assert.equal(rules.isAutoClickable(button(label)), true, label);
+    assert.equal(rules.isReplayable(label), true, label);
   }
 });
 
-test('dangerous, back and unrelated buttons are never auto-clickable', () => {
+test('dangerous and back actions are never replayed', () => {
   for (const label of [
     'Pay now',
     'Buy and sign in',
@@ -39,18 +30,18 @@ test('dangerous, back and unrelated buttons are never auto-clickable', () => {
     'Back to sign in',
     'Verify with something else',
     'Sign in with a different account',
-    'Help',
   ]) {
-    assert.equal(rules.isAutoClickable(button(label)), false, label);
+    assert.equal(rules.isReplayable(label), false, label);
   }
 });
 
-test('context-dependent buttons: "Yes" and account tiles', () => {
-  assert.equal(rules.isAutoClickable(button('Yes'), 'Stay signed in?'), true);
-  assert.equal(rules.isAutoClickable(button('Yes'), 'Delete this file?'), false);
-  assert.equal(rules.isAutoClickable(button('Jane Doe jane@corp.com'), 'Choose an account'), true);
-  assert.equal(rules.isAutoClickable(button('Jane Doe jane@corp.com'), 'Inbox'), false);
-  assert.equal(rules.isAutoClickable(button('Jane Doe', { identifier: 'jane@corp.com' })), true);
+test('auth-step buttons are recognised', () => {
+  for (const label of ['Next', 'Continue', 'Sign in', 'Verify', 'Send push', 'Open Okta Verify', 'Keep me signed in']) {
+    assert.equal(rules.isAuthAction(label), true, label);
+  }
+  assert.equal(rules.isAuthAction('Yes', 'Stay signed in?'), true);
+  assert.equal(rules.isAuthAction('Yes', 'Delete this file?'), false);
+  assert.equal(rules.isAuthAction('Help'), false);
 });
 
 test('field classification', () => {

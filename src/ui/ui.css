@@ -150,7 +150,7 @@ button {
   color: var(--muted);
 }
 
-.chip.learned {
+.chip.recorded {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
@@ -187,22 +187,6 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.dots {
-  display: inline-flex;
-  gap: 3px;
-}
-
-.dots i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--line);
-}
-
-.dots i.on {
-  background: var(--accent);
 }
 
 .tag {

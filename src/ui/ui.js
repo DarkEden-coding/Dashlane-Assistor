@@ -22,37 +22,21 @@
     return element;
   }
 
-  function stepStatus(step, threshold) {
-    const { learning } = root.DA;
-    if (!step.action.eligible) return 'manual only';
-    return learning.isLearned(step.choice, threshold) ? 'auto' : 'learning';
-  }
-
-  /** One dot per action needed; filled dots are the current streak. */
-  function streakDots(streak, threshold) {
-    const count = Math.min(streak ? streak.count : 0, threshold);
-    const dots = Array.from({ length: threshold }, (_, i) => h('i', { class: i < count ? 'on' : '' }));
-    return h('span', { class: 'dots', title: `${count} of ${threshold} in a row` }, dots);
-  }
-
   const forgetButton = (title, onForget) => h('button', { class: 'icon-btn', title, onclick: onForget }, '×');
 
-  function usernameRow(username, threshold, onForget) {
-    const { learning } = root.DA;
+  function usernameRow(username, onForget) {
     return h(
       'div',
       { class: 'item' },
-      h('div', { class: 'body' }, h('div', { class: 'name', title: username.key }, username.key)),
-      streakDots(username, threshold),
-      learning.isLearned(username, threshold) && h('span', { class: 'tag auto' }, 'Auto'),
+      h('div', { class: 'body' }, h('div', { class: 'name', title: username }, username)),
       forgetButton('Forget username', onForget),
     );
   }
 
-  function stepRow(step, threshold, onForget) {
-    const status = stepStatus(step, threshold);
+  function stepRow(step, onForget) {
+    const { rules } = root.DA;
     const action = step.action.label || step.action.anchor;
-    const autoCount = step.autoCount ? ` · done ${step.autoCount}×` : '';
+    const autoCount = step.autoCount ? ` · replayed ${step.autoCount}×` : '';
     return h(
       'div',
       { class: 'item' },
@@ -62,17 +46,17 @@
         h('div', { class: 'name', title: step.description }, step.title || step.description),
         h('div', { class: 'sub' }, `→ ${action}${autoCount}`),
       ),
-      streakDots(step.choice, threshold),
-      status === 'auto' && h('span', { class: 'tag auto' }, 'Auto'),
-      status === 'manual only' && h('span', { class: 'tag', title: 'This button fails the safety rules' }, 'Manual'),
+      rules.isReplayable(step.action.label)
+        ? h('span', { class: 'tag auto' }, 'Auto')
+        : h('span', { class: 'tag', title: 'This button fails the safety rules' }, 'Manual'),
       forgetButton('Forget step', onForget),
     );
   }
 
-  /** Steps, most recently used first. */
+  /** Steps in the order they were recorded. */
   function sortedSteps(site) {
-    return Object.entries(site.steps).sort(([, a], [, b]) => (b.choice.updatedAt || 0) - (a.choice.updatedAt || 0));
+    return Object.entries(site.steps).sort(([, a], [, b]) => (a.recordedAt || 0) - (b.recordedAt || 0));
   }
 
-  (root.DA = root.DA || {}).ui = { h, stepStatus, streakDots, usernameRow, stepRow, sortedSteps };
+  (root.DA = root.DA || {}).ui = { h, usernameRow, stepRow, sortedSteps };
 })(globalThis);

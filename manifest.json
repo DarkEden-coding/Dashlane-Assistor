@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Dashlane Assistor",
-  "version": "0.1.0",
-  "description": "Learns the login steps you repeat (account, Next, Send push, passkey...) and performs them for you alongside Dashlane.",
+  "version": "0.2.0",
+  "description": "Records how you log in to a site once (account, Next, Send push, passkey...) and replays it for you alongside Dashlane.",
   "permissions": [
     "storage",
     "activeTab",
@@ -23,6 +23,18 @@
         "https://*/*"
       ],
       "all_frames": true,
+      "run_at": "document_start",
+      "world": "MAIN",
+      "js": [
+        "src/content/webauthn.js"
+      ]
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "all_frames": true,
       "run_at": "document_idle",
       "js": [
         "src/shared/config.js",
@@ -30,7 +42,7 @@
         "src/shared/rules.js",
         "src/shared/actions.js",
         "src/shared/signature.js",
-        "src/shared/learning.js",
+        "src/shared/recording.js",
         "src/shared/storage.js",
         "src/content/dom.js",
         "src/content/main.js"
