@@ -108,10 +108,19 @@ enum Browser {
         return app.map(windows(of:)) ?? []
     }
 
+    /// The owner of the frontmost normal window, asked of the window server on every call.
+    /// NSWorkspace.frontmostApplication never updates in the agent, which isn't an NSApplication,
+    /// so it kept reporting whatever app was in front when the agent started.
+    static func frontmostApp() -> NSRunningApplication? {
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let front = windows.first(where: { ($0[kCGWindowLayer as String] as? Int) == 0 }),
+              let pid = front[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+        return NSRunningApplication(processIdentifier: pid)
+    }
+
     /// The browser if it is the frontmost app; we never click into a browser that is in the background.
     static func frontmostBrowser() -> NSRunningApplication? {
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              let bundleId = app.bundleIdentifier, bundleIds.contains(bundleId) else { return nil }
+        guard let app = frontmostApp(), let bundleId = app.bundleIdentifier, bundleIds.contains(bundleId) else { return nil }
         return app
     }
 

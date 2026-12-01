@@ -208,7 +208,7 @@ enum Dashlane {
 
     /// What activePage() sees: frontmost app, focused window, and each window's web areas. For debugging.
     static func describeFront() -> Response {
-        let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none"
+        let frontmost = Browser.frontmostApp()?.bundleIdentifier ?? "none"
         guard let app = Browser.frontmostBrowser() else { return Response(ok: false, result: "frontmost: \(frontmost)") }
         var lines = ["frontmost: \(frontmost)"]
         let describe = { (window: AXNode) -> String in
