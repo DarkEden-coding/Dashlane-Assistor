@@ -97,6 +97,23 @@
     return Boolean(step && step.action) && !isWithin(step.lastAutoAt, now, config.LOOP_WINDOW_MS);
   }
 
+  /** A signature without its URL path part: "heading|fields[|b:labels]". */
+  const withoutPath = (sig) => sig.slice(sig.indexOf('|') + 1);
+
+  /**
+   * The recorded step for screen `sig`. The same screen often shows up under several paths
+   * (an identity provider serves one sign-in screen for every app it fronts), so when nothing
+   * was recorded for this exact path, a single recorded step with the same heading and fields is used.
+   * @returns {string|null} the recorded step's signature
+   */
+  function findStepSig(site, sig) {
+    if (site.steps[sig]) return sig;
+    const loose = withoutPath(sig);
+    if (/^\|*(b:)?$/.test(loose)) return null; // no heading, fields or labels: too vague to match across paths
+    const matches = Object.keys(site.steps).filter((key) => withoutPath(key) === loose);
+    return matches.length === 1 ? matches[0] : null;
+  }
+
   /** @returns {{key: string, checked: boolean}[]} */
   function recordedToggles(step) {
     return Object.entries((step && step.toggles) || {}).map(([key, toggle]) => ({ key, checked: toggle.checked }));
@@ -111,6 +128,7 @@
     applyAutoAction,
     forgetStep,
     canReplay,
+    findStepSig,
     recordedToggles,
   };
 

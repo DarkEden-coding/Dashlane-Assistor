@@ -35,7 +35,10 @@ func handleRaw(_ data: Data) -> Data {
 enum Log {
     static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/DashlaneAssistorHelper.log")
 
+    private static let lock = NSLock()
+
     static func write(_ message: String) {
+        lock.lock(); defer { lock.unlock() }
         let line = Data("\(ISO8601DateFormatter().string(from: Date())) \(message)\n".utf8)
         if let handle = try? FileHandle(forWritingTo: url) {
             handle.seekToEndOfFile()
@@ -55,6 +58,7 @@ if mode.hasPrefix("chrome-extension://") {
 } else if mode == "agent" {
     // Shows the system prompt pointing at this app the first time.
     _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
+    PasskeyWatcher.start()
     HelperSocket.serve(handleRaw)
 } else if mode == "dump" {
     let maxDepth = args.count > 2 ? Int(args[2]) ?? 60 : 60

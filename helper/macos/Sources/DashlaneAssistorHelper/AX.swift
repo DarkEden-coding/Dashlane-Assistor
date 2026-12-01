@@ -64,14 +64,15 @@ struct AXNode {
     }
 
     /// Depth-first search. `limit` caps the number of visited nodes so a huge page can't stall us.
-    func findAll(limit: Int = 20_000, where matches: (AXNode) -> Bool) -> [AXNode] {
+    /// `descend` decides whether a node's children are searched.
+    func findAll(limit: Int = 20_000, where matches: (AXNode) -> Bool, descend: (AXNode) -> Bool = { _ in true }) -> [AXNode] {
         var results: [AXNode] = []
         var stack: [AXNode] = [self]
         var visited = 0
         while let node = stack.popLast(), visited < limit {
             visited += 1
             if matches(node) { results.append(node) }
-            stack.append(contentsOf: node.children.reversed())
+            if descend(node) { stack.append(contentsOf: node.children.reversed()) }
         }
         return results
     }

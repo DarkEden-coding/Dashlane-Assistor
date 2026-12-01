@@ -26,6 +26,7 @@
   const typedInputs = new WeakSet(); // inputs the user typed into
   let activity = null; // {text, at}: latest thing automation did or is waiting on, for the popup
   let passkeyPending = false; // a confirmPasskey request is in flight
+  let lastWatchAt = 0; // last time the helper was told a passkey prompt may come
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const isEnabledHere = () => settings.enabled && !rules.isBlocked(location.hostname, settings.blocklist);
@@ -87,11 +88,11 @@
   };
 
   /** Ask the companion app (via the background worker) to act. Resolves to its reply or null. */
-  async function askHelper(request) {
+  async function askHelper(request, { quiet = false } = {}) {
     if (!settings.helper) return null;
     try {
       const reply = await chrome.runtime.sendMessage({ type: 'da:helper', request });
-      if (reply) setActivity(HELPER_MESSAGES[reply.result] || `Helper: ${reply.result}`);
+      if (reply && !quiet) setActivity(HELPER_MESSAGES[reply.result] || `Helper: ${reply.result}`);
       return reply;
     } catch {
       return null;
@@ -108,10 +109,11 @@
 
   /**
    * Let the helper press Continue in Dashlane's passkey prompt, so the login goes straight on to the
-   * system prompt (Touch ID). Off by default except on macOS, where that second prompt still needs the user.
+   * system prompt (Touch ID). This runs on every site, recorded or not, paused or not; only the
+   * setting turns it off. It starts on for macOS, where that second prompt still needs the user.
    */
   async function confirmPasskey() {
-    if (!loaded || passkeyPending || !settings.autoConfirmPasskey || site.paused || !isEnabledHere()) return;
+    if (!loaded || passkeyPending || !settings.autoConfirmPasskey) return;
     passkeyPending = true;
     try {
       await askHelper({ action: 'confirmPasskey', username: site.username });
@@ -120,10 +122,33 @@
     }
   }
 
+  /** Tell the helper a passkey prompt may appear soon, so it searches harder for a while. Cheap and silent. */
+  function watchForPasskey() {
+    const now = Date.now();
+    if (!settings.autoConfirmPasskey || now - lastWatchAt < config.PASSKEY_WATCH_THROTTLE_MS) return;
+    lastWatchAt = now;
+    askHelper({ action: 'watchPasskey' }, { quiet: true });
+  }
+
+  /** Dashlane draws its prompts in a chrome-extension:// frame added to the page. */
+  function isDashlaneUi(element) {
+    if (/dashlane/i.test(`${element.tagName} ${element.id}`)) return true;
+    const frames = element.tagName === 'IFRAME' ? [element] : element.querySelectorAll ? element.querySelectorAll('iframe') : [];
+    return [...frames].some((frame) => /^chrome-extension:/.test(frame.src || ''));
+  }
+
+  function noticeDashlaneUi(records) {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node instanceof Element && isDashlaneUi(node)) return watchForPasskey();
+      }
+    }
+  }
+
   /** The page-world hook (webauthn.js) reports passkey requests, which is when Dashlane shows its prompt. */
   function onPageMessage(event) {
     if (event.source !== window || !event.data || event.data.source !== 'dashlane-assistor') return;
-    if (event.data.type === 'webauthn-get') confirmPasskey();
+    if (event.data.type === 'webauthn') confirmPasskey();
   }
 
   // ---- Recording user actions -------------------------------------------------
@@ -221,9 +246,12 @@
     }
     if (step.sig === handledSig) return;
     handledSig = step.sig;
+    watchForPasskey(); // a login screen may ask for a passkey without any click
 
     await Promise.all([fillRecordedUsername(step.snapshot.inputs.identifier[0]), fillPasswordWithHelper(step.snapshot.inputs.password[0])]);
-    await replayClick(step.sig);
+    const recordedSig = recording.findStepSig(site, step.sig);
+    if (!recordedSig) return setActivity(`Nothing recorded for "${step.title}"`);
+    await replayClick(step.sig, recordedSig);
   }
 
   async function fillRecordedUsername(input) {
@@ -270,9 +298,10 @@
     }
   }
 
-  async function replayClick(sig) {
-    const stepData = site.steps[sig];
-    if (!recording.canReplay(stepData, Date.now())) return;
+  /** Replay screen `sig` using the step recorded as `recordedSig` (the same screen, maybe under another URL path). */
+  async function replayClick(sig, recordedSig) {
+    const stepData = site.steps[recordedSig];
+    if (!recording.canReplay(stepData, Date.now())) return setActivity(`Skipped "${stepData.title}": replayed moments ago`);
 
     const label = stepData.action.label || stepData.action.anchor;
     setActivity(`Looking for "${label}"`);
@@ -288,10 +317,10 @@
     if (!current || current.sig !== sig || !target.isConnected) return;
     if (site.paused || !isEnabledHere() || isRecording()) return;
     if (!rules.isReplayable(dom.describe(target).label)) return setActivity(`Skipped: "${label}" failed the safety check`);
-    if (!recording.canReplay(site.steps[sig], Date.now())) return;
+    if (!recording.canReplay(site.steps[recordedSig], Date.now())) return;
 
     applyRecordedToggles(stepData, current.snapshot);
-    commit(recording.applyAutoAction(site, sig, Date.now()));
+    commit(recording.applyAutoAction(site, recordedSig, Date.now()));
     performAuto(() => target.click());
     setActivity(`Clicked "${label}"`);
     if (rules.isPasskeyAction(stepData.action.label)) confirmPasskey();
@@ -315,7 +344,8 @@
     const step = readStep();
     if (!step) return null;
     const { snapshot } = step;
-    const stepData = site.steps[step.sig];
+    const recordedSig = recording.findStepSig(site, step.sig);
+    const stepData = recordedSig ? site.steps[recordedSig] : null;
     const recordedMatch = stepData ? actions.findMatch(stepData.action, snapshot.clickables) : null;
     const buttons = snapshot.clickables
       .map((descriptor) => ({ label: descriptor.label, status: buttonStatus(descriptor, recordedMatch) }))
@@ -375,7 +405,10 @@
     loaded = true;
 
     // `document`, not documentElement: at document_start the <html> element may not exist yet.
-    new MutationObserver(scheduleEvaluate).observe(document, {
+    new MutationObserver((records) => {
+      scheduleEvaluate();
+      noticeDashlaneUi(records);
+    }).observe(document, {
       childList: true,
       subtree: true,
       attributes: true,

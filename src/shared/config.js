@@ -12,7 +12,9 @@
     // After typing the username, re-apply it if a script overwrites it within this window.
     USERNAME_GUARD_MS: 3_000,
     // Max wait for Dashlane to fill password/identifier/OTP fields before a replayed click.
-    FIELD_FILL_TIMEOUT_MS: 3_000,
+    FIELD_FILL_TIMEOUT_MS: 5_000,
+    // How often a frame may tell the helper that a passkey prompt may come.
+    PASSKEY_WATCH_THROTTLE_MS: 5_000,
     // Max wait for the recorded button to render (SPA widgets render in stages).
     TARGET_WAIT_MS: 2_000,
     POLL_MS: 100,

@@ -70,3 +70,20 @@ test('data from the old streak learner is dropped', () => {
   const current = record(recording.emptySite(), 'r1', 'login', NEXT, 1);
   assert.deepEqual(recording.upgradeSite(current), current);
 });
+
+test('a screen recorded under one path is found under another', () => {
+  let site = record(recording.emptySite(), 'r1', '/app/*/*/sso/saml|sign in|identifier', NEXT, 1);
+  site = record(site, 'r1', '/app/*/*/sso/saml|verify it\'s you|', PUSH, 2);
+  assert.equal(recording.findStepSig(site, '/app/*/*/sso/saml|sign in|identifier'), '/app/*/*/sso/saml|sign in|identifier');
+  assert.equal(recording.findStepSig(site, '/oauth2/v1/authorize|sign in|identifier'), '/app/*/*/sso/saml|sign in|identifier');
+  assert.equal(recording.findStepSig(site, '/oauth2/v1/authorize|sign in|identifier,password'), null, 'different fields');
+  assert.equal(recording.findStepSig(site, '/oauth2/v1/authorize|welcome|identifier'), null, 'different heading');
+});
+
+test('cross-path matching gives up when ambiguous or vague', () => {
+  let site = record(recording.emptySite(), 'r1', '/a|sign in|identifier', NEXT, 1);
+  site = record(site, 'r1', '/b|sign in|identifier', PUSH, 2);
+  site = record(site, 'r1', '/c||b:', PUSH, 3);
+  assert.equal(recording.findStepSig(site, '/d|sign in|identifier'), null);
+  assert.equal(recording.findStepSig(site, '/d||b:'), null);
+});

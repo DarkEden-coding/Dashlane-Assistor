@@ -43,8 +43,8 @@ enum HelperSocket {
         }
     }
 
-    /// Serve forever, handling one request at a time.
-    static func serve(_ handler: (Data) -> Data) -> Never {
+    /// Serve forever. Each request runs on its own thread, so a passkey wait doesn't hold up a fill.
+    static func serve(_ handler: @escaping (Data) -> Data) -> Never {
         let path = self.path
         unlink(path)
         let server = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -56,9 +56,11 @@ enum HelperSocket {
         while true {
             let client = accept(server, nil, nil)
             guard client >= 0 else { continue }
-            let response = handler(readLine(client))
-            writeAll(client, response + Data([0x0A]))
-            close(client)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let response = handler(readLine(client))
+                writeAll(client, response + Data([0x0A]))
+                close(client)
+            }
         }
     }
 

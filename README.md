@@ -44,8 +44,10 @@ When you're not recording, each screen that matches a recorded step is replayed:
 
 1. If a username was recorded and the identifier field is still empty after 400 ms, or Dashlane filled a different account, the extension types the recorded username. It uses the native value setter and fires `input`/`change` so React and Okta notice. If a script replaces the value in the next 3 seconds, it puts the recorded one back. If you type in the field yourself, it leaves it alone.
 2. At the same time, if there is an empty password field, it asks the companion helper to open Dashlane's list and pick the recorded account (see below).
-3. It waits up to 3 seconds for every visible login field (identifier, password, OTP) to be filled. If they stay empty, or you start typing in one, it doesn't click.
+3. It waits up to 5 seconds for every visible login field (identifier, password, OTP) to be filled. If they stay empty, or you start typing in one, it doesn't click.
 4. It sets the recorded checkboxes and clicks the recorded button.
+
+Identity providers such as Okta show the same sign-in screen under a different URL path for each app. When no step was recorded for the exact path, a step with the same heading and fields recorded under another path is used, as long as only one matches. When a screen has no recorded step, the popup says so.
 
 The same step is never replayed twice within 10 seconds. If a screen comes back right after a replayed click, that is usually an error page, and you get control back. To change what a site does, record it again, or forget single steps in the popup.
 
@@ -84,7 +86,7 @@ The options page has the global on/off switch, the companion-app switch, the pas
 `helper/` holds a small companion program for macOS (Swift, `helper/macos`) and Linux (Python, `helper/linux`). It does what the extension can't, because Dashlane's UI lives in its own isolated frame:
 
 - **Password fill.** As soon as a password step appears with an empty field and a username is recorded for the site, the extension asks the helper to fill it. The helper presses Dashlane's icon in the field through Accessibility (falling back to a real click if the press does nothing) and presses your recorded account in Dashlane's list.
-- **Passkey prompt.** With "Auto-confirm Dashlane passkey prompts" on, the helper presses Continue in Dashlane's "Log in with Dashlane" prompt whenever a page asks for a passkey, or after a passkey button is pressed. It waits up to 6 s for the prompt and checks that it is for the current site. If the prompt lists several accounts, it picks your recorded one or does nothing. The setting is per device: it starts on for Macs, where Touch ID still has to be answered, and off elsewhere, so a login there still needs one click from you.
+- **Passkey prompt.** The helper presses Continue in Dashlane's "Log in with Dashlane" prompt on every site, recorded or not. The extension tells it when a page asks for a passkey, when a passkey button is pressed, when a login screen appears and when Dashlane adds its frame to the page. On macOS the agent also watches the frontmost browser by itself: every 0.4 s it checks whether the focused element is in a Dashlane prompt, every 2.5 s it searches the focused window, and for 20 s after the extension reports one of the events above it searches every window on each check. It presses the prompt's single Continue/Confirm button without checking the site or account. If the prompt lists several accounts and one is your recorded username, it selects that one first. On Linux the helper still checks that the prompt is for the current site and offers the recorded account. The "Auto-confirm Dashlane passkey prompts" switch is per device: it starts on for Macs, where Touch ID still has to be answered, and off elsewhere. On macOS the agent's own watching ignores it.
 
 Both versions work the same way and give the extension the same answers. The sections below cover macOS first, then Linux.
 
@@ -101,6 +103,7 @@ This builds the helper and installs `~/Applications/Dashlane Assistor Helper.app
 - The extension's background worker sends each request with `chrome.runtime.sendNativeMessage`. The request's site comes from the sending frame, not the page.
 - The browser starts the helper as a short-lived relay. The relay forwards the request over a Unix socket (`~/Library/Application Support/DashlaneAssistor/helper.sock`, user-only) to the long-running agent.
 - The agent is what holds the Accessibility permission. Without the split, macOS would attribute the permission to Brave itself.
+- The agent handles each request on its own thread, so a passkey wait doesn't hold up a password fill. The passkey watcher runs on another thread and logs each press to `~/Library/Logs/DashlaneAssistorHelper.log`.
 
 ### Safety checks
 
@@ -110,7 +113,9 @@ On both systems the helper only acts when all of these hold:
 - its focused window's page is the requesting site
 - the point it clicks belongs to the browser
 
-It only presses an account that matches your recorded username exactly. A bare login like `jdoe` also matches `jdoe@example.edu`. If several accounts match, or none do, it does nothing. Only the fallback click on Dashlane's icon moves the mouse, and the cursor is put back right after. Everything else uses Accessibility "press" actions.
+The macOS passkey watcher is the exception: it presses Continue in any Dashlane passkey prompt in the frontmost browser, with no site or account check.
+
+When filling a password, it only presses an account that matches your recorded username exactly. A bare login like `jdoe` also matches `jdoe@example.edu`. If several accounts match, or none do, it does nothing. Only the fallback click on Dashlane's icon moves the mouse, and the cursor is put back right after. Everything else uses Accessibility "press" actions.
 
 ### Debugging (macOS)
 
